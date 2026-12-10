@@ -212,6 +212,46 @@ func TestStripPrefixBoundary(t *testing.T) {
 	_ = h.nextChunk(t, 3, time.Second)
 }
 
+func TestStripPrefixRespectsFlag(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		strip    bool
+		wantPath string
+		id       uint64
+	}{
+		{name: "strip disabled keeps prefix", strip: false, wantPath: "/ui/index.html", id: 10},
+		{name: "strip enabled removes prefix", strip: true, wantPath: "/index.html", id: 11},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			paths := make(chan string, 1)
+			local := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				paths <- r.URL.Path
+				fmt.Fprint(w, "ok")
+			}))
+			defer local.Close()
+
+			h := newTunnelHarness(t, protocol.RouteSpec{
+				Prefix: "/ui", Target: local.URL, StripPrefix: tc.strip,
+			})
+			defer h.cleanup()
+			h.request(t, protocol.Message{V: 1, Type: protocol.TypeRequest, ID: tc.id,
+				Method: http.MethodGet, Path: "/ui/index.html"})
+
+			select {
+			case got := <-paths:
+				if got != tc.wantPath {
+					t.Fatalf("path = %s, want %s", got, tc.wantPath)
+				}
+			case <-time.After(time.Second):
+				t.Fatal("timeout menunggu request lokal")
+			}
+			_ = h.nextControl(t, time.Second)
+			_ = h.nextChunk(t, tc.id, time.Second)
+			_ = h.nextChunk(t, tc.id, time.Second)
+		})
+	}
+}
+
 func TestForwardErrorBecomesStreamError(t *testing.T) {
 	h := newTunnelHarness(t, protocol.RouteSpec{Prefix: "/x", Target: "http://127.0.0.1:1", StripPrefix: true})
 	defer h.cleanup()

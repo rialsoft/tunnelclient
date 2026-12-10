@@ -53,7 +53,10 @@ func NewForwarder(_ config.Config, mux *Multiplexer, log *slog.Logger) *Forwarde
 
 // Handle forwards one stream to the loopback target described by route.
 func (f *Forwarder) Handle(ctx context.Context, s *Stream, route protocol.RouteSpec) error {
-	path := protocol.StripPath(s.Req.Path, route.Prefix)
+	path := s.Req.Path
+	if route.StripPrefix {
+		path = protocol.StripPath(path, route.Prefix)
+	}
 	targetURL := strings.TrimRight(route.Target, "/") + path
 	if s.Req.RawQuery != "" {
 		targetURL += "?" + s.Req.RawQuery
