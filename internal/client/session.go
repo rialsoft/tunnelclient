@@ -20,7 +20,12 @@ import (
 	"github.com/rialsoft/tunnelclient/internal/protocol"
 )
 
-const writeWait = 10 * time.Second
+const (
+	writeWait = 10 * time.Second
+	// A connection that stays up this many ReconnectMin intervals counts as
+	// healthy and clears the accumulated reconnect failures.
+	healthyConnectionFactor = 2
+)
 
 // sessionConn is one WebSocket connection and the goroutines that own it.
 type sessionConn struct {
@@ -196,9 +201,18 @@ func (s *Session) waitLost(ctx context.Context) {
 }
 
 // closeCurrent stops the heartbeat and closes the current connection.
-func (s *Session) closeCurrent() {
+func (s *Session) closeCurrent() { s.disconnect(nil) }
+
+// disconnect drops the current connection, but only when it still matches the
+// expected WebSocket. A callback from a retired multiplexer cannot close a
+// newer connection this way.
+func (s *Session) disconnect(expected *websocket.Conn) {
 	s.mu.Lock()
 	c := s.conn
+	if expected != nil && (c == nil || c.ws != expected) {
+		s.mu.Unlock()
+		return
+	}
 	s.conn = nil
 	s.mu.Unlock()
 	if c != nil {
@@ -212,7 +226,11 @@ func (s *Session) closeCurrent() {
 
 // Disconnect drops the current connection so Run immediately reconnects.
 // The multiplexer calls this when its read loop ends.
-func (s *Session) Disconnect() { s.closeCurrent() }
+func (s *Session) Disconnect() { s.disconnect(nil) }
+
+// DisconnectIfCurrent drops the current connection only if it is still the
+// connection the caller owned. It lets a stale mux disconnect safely.
+func (s *Session) DisconnectIfCurrent(ws *websocket.Conn) { s.disconnect(ws) }
 
 // backoffDelay doubles up to ReconnectMax with +-20% crypto-random jitter.
 func (s *Session) backoffDelay(n int) time.Duration {
@@ -247,8 +265,16 @@ func (s *Session) Run(ctx context.Context) error {
 		if err := s.Connect(ctx); err != nil {
 			s.closeCurrent()
 		} else {
+			connectedAt := time.Now()
 			s.waitLost(ctx)
 			s.closeCurrent()
+			// A long-lived tunnel that eventually drops is not a failure
+			// streak: reset the backoff so the next reconnect is prompt.
+			// Connections that die instantly keep escalating to avoid a hot
+			// reconnect loop against a broken server.
+			if time.Since(connectedAt) >= healthyConnectionFactor*s.cfg.ReconnectMin {
+				failures = 0
+			}
 		}
 		if s.isClosed() {
 			return nil

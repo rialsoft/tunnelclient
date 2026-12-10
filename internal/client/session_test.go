@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -197,6 +198,78 @@ func TestReconnectBackoff(t *testing.T) {
 		t.Fatalf("backoff hanya %d kali: %v", len(got), got)
 	}
 	want := []time.Duration{10 * time.Millisecond, 20 * time.Millisecond, 40 * time.Millisecond, 40 * time.Millisecond}
+	for i := range want {
+		lo := time.Duration(float64(want[i]) * 0.8)
+		hi := time.Duration(float64(want[i]) * 1.2)
+		if got[i] < lo || got[i] > hi {
+			t.Fatalf("backoff[%d] = %v, want [ %v .. %v ] (all: %v)", i, got[i], lo, hi, got)
+		}
+	}
+}
+
+func TestReconnectBackoffResetsAfterHealthyConnection(t *testing.T) {
+	up := websocket.Upgrader{}
+	var connects atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := connects.Add(1)
+		c, err := up.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		m, err := protocol.ReadControl(c)
+		if err != nil {
+			return
+		}
+		_ = protocol.WriteControl(c, protocol.Message{V: protocol.Version, Type: protocol.TypeRegistered,
+			SessionID: "s1", Routes: m.Routes, BaseURL: "https://x"})
+		if n == 3 {
+			// Third connection stays healthy well beyond 2*ReconnectMin (20ms).
+			time.Sleep(50 * time.Millisecond)
+		} else {
+			time.Sleep(time.Millisecond)
+		}
+	}))
+	defer srv.Close()
+
+	cfg := testConfig(srv.URL)
+	cfg.PingInterval = 2 * time.Millisecond
+	s := NewSession(cfg, testLogger())
+	ctx, cancel := context.WithTimeout(context.Background(), 350*time.Millisecond)
+	defer cancel()
+
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for {
+			select {
+			case <-s.Registered():
+			default:
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(time.Millisecond):
+			}
+		}
+	}()
+
+	_ = s.Run(ctx)
+	wg.Wait()
+	s.Close()
+
+	s.mu.Lock()
+	got := append([]time.Duration(nil), s.backoffs...)
+	s.mu.Unlock()
+	if len(got) < 4 {
+		t.Fatalf("backoff hanya %d kali: %v", len(got), got)
+	}
+	// Connections 1 and 2 die instantly: 10ms then 20ms. Connection 3 stays
+	// up for 50ms, so the backoff after that drop must reset to ReconnectMin
+	// instead of staying at ReconnectMax. Connection 4 dies fast again.
+	want := []time.Duration{10 * time.Millisecond, 20 * time.Millisecond,
+		10 * time.Millisecond, 20 * time.Millisecond}
 	for i := range want {
 		lo := time.Duration(float64(want[i]) * 0.8)
 		hi := time.Duration(float64(want[i]) * 1.2)

@@ -62,6 +62,14 @@ func (m *Multiplexer) SetDisconnectHandler(f func()) {
 }
 
 func (m *Multiplexer) signalDisconnect() {
+	// A mux that was retired by Close is stale: its read-loop error may arrive
+	// only after a newer connection is live. Such an error must never fire the
+	// disconnect callback.
+	select {
+	case <-m.closed:
+		return
+	default:
+	}
 	m.disconnectMu.RLock()
 	f := m.onDisconnect
 	m.disconnectMu.RUnlock()
@@ -163,6 +171,7 @@ func (m *Multiplexer) WriteChunk(id uint64, payload []byte) error {
 func (m *Multiplexer) Close() {
 	m.closeOnce.Do(func() {
 		close(m.closed)
+		m.SetDisconnectHandler(nil)
 		m.mu.Lock()
 		streams := m.streams
 		m.streams = make(map[uint64]*Stream)

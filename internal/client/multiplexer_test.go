@@ -191,3 +191,57 @@ func TestUnknownChunkIgnored(t *testing.T) {
 		t.Fatal("chunk ID tak dikenal tidak boleh membuat stream")
 	}
 }
+
+func TestStaleMuxCloseCannotDisconnectNewConnection(t *testing.T) {
+	up := websocket.Upgrader{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c, err := up.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		m, err := protocol.ReadControl(c)
+		if err != nil {
+			return
+		}
+		_ = protocol.WriteControl(c, protocol.Message{V: protocol.Version, Type: protocol.TypeRegistered,
+			SessionID: "s1", Routes: m.Routes, BaseURL: "https://x"})
+		for {
+			if _, _, err := c.ReadMessage(); err != nil {
+				return
+			}
+		}
+	}))
+	defer srv.Close()
+
+	cfg := testConfig(srv.URL)
+	s := NewSession(cfg, testLogger())
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	defer s.Close()
+
+	if err := s.Connect(ctx); err != nil {
+		t.Fatal(err)
+	}
+	ws1 := s.WS()
+	mux1 := NewMultiplexer(ws1)
+	mux1.SetDisconnectHandler(s.Disconnect) // what RunConnect used to install
+
+	// Reconnect: Session.Connect drops the first connection and opens a new one.
+	if err := s.Connect(ctx); err != nil {
+		t.Fatal(err)
+	}
+	ws2 := s.WS()
+	if ws2 == nil || ws2 == ws1 {
+		t.Fatal("koneksi baru tidak dibuat")
+	}
+
+	// RunConnect retires the old mux on the new registration. Its reader may
+	// still exit afterwards and signal a disconnect: that must not close the
+	// new connection.
+	mux1.Close()
+	mux1.signalDisconnect()
+	if got := s.WS(); got == nil || got != ws2 {
+		t.Fatal("mux lama menutup koneksi baru")
+	}
+}

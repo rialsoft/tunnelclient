@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/gorilla/websocket"
 	"github.com/rialsoft/tunnelclient/internal/client"
 	"github.com/rialsoft/tunnelclient/internal/config"
 	"github.com/rialsoft/tunnelclient/internal/protocol"
@@ -108,6 +109,22 @@ func routeFor(routes []protocol.RouteSpec, path string) protocol.RouteSpec {
 	return best
 }
 
+// disconnectHandler ties a mux's disconnect callback to the exact connection
+// that mux reads. A retired mux cannot close the connection that replaced it.
+func disconnectHandler(session *client.Session, ws *websocket.Conn) func() {
+	return func() { session.DisconnectIfCurrent(ws) }
+}
+
+// retireMux stops a mux from signalling a disconnect before closing it: its
+// read loop may still exit afterwards, when a newer connection is already live.
+func retireMux(mux *client.Multiplexer) {
+	if mux == nil {
+		return
+	}
+	mux.SetDisconnectHandler(nil)
+	mux.Close()
+}
+
 // RunConnect connects, registers, starts one multiplexer per connection and
 // forwards matching streams to their local targets until ctx is cancelled.
 func RunConnect(ctx context.Context, cfg config.Config) error {
@@ -126,15 +143,13 @@ func RunConnect(ctx context.Context, cfg config.Config) error {
 	for {
 		select {
 		case reg := <-session.Registered():
-			if mux != nil {
-				mux.Close()
-			}
+			retireMux(mux)
 			ws := session.WS()
 			if ws == nil {
 				continue
 			}
 			mux = client.NewMultiplexer(ws)
-			mux.SetDisconnectHandler(session.Disconnect)
+			mux.SetDisconnectHandler(disconnectHandler(session, ws))
 			fwd := client.NewForwarder(cfg, mux, log)
 			routes := reg.Routes
 			go func(m *client.Multiplexer, f *client.Forwarder) {
@@ -156,17 +171,13 @@ func RunConnect(ctx context.Context, cfg config.Config) error {
 			}
 			log.Info("tunnel registered", "session_id", reg.SessionID, "routes", len(reg.Routes))
 		case err := <-runErr:
-			if mux != nil {
-				mux.Close()
-			}
+			retireMux(mux)
 			if err == context.Canceled || err == context.DeadlineExceeded {
 				return ctx.Err()
 			}
 			return err
 		case <-ctx.Done():
-			if mux != nil {
-				mux.Close()
-			}
+			retireMux(mux)
 			return ctx.Err()
 		}
 	}
