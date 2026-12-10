@@ -1,0 +1,23 @@
+# AITunnel client configuration example.
+# Precedence: defaults < this file < AITUNNEL_* env < explicit flags.
+# Never commit a real token; prefer AITUNNEL_TOKEN or -token "$AITUNNEL_TOKEN".
+
+server: https://tunnel.example.com
+# token: "$AITUNNEL_TOKEN"
+
+insecure_skip_verify: false
+allow_non_loopback: false
+log_level: info
+
+ping_interval: 30s
+pong_wait: 60s
+reconnect_min: 1s
+reconnect_max: 60s
+
+routes:
+  - prefix: /ollama
+    target: http://127.0.0.1:11434
+    strip_prefix: true
+  - prefix: /lmstudio
+    target: http://127.0.0.1:1234
+    strip_prefix: true
