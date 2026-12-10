@@ -35,6 +35,28 @@ type State struct {
 	Routes       []protocol.RouteSpec `json:"routes"`
 }
 
+// normalizeServerURL reduces a server URL to scheme + host. Like
+// config.WSURL, it drops any path, query and fragment so a state file written
+// with a base path cannot make status request <server>/base/api/....
+func normalizeServerURL(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	// Treat a schemeless "host:port" as a plain ws:// URL, as config.WSURL does.
+	if !strings.Contains(raw, "://") {
+		raw = "ws://" + raw
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return raw
+	}
+	u.User = nil
+	u.Opaque, u.ForceQuery = "", false
+	u.Path, u.RawPath, u.RawQuery, u.Fragment = "", "", "", ""
+	return u.String()
+}
+
 func statePath() (string, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -57,12 +79,14 @@ func ReadState() (State, error) {
 	if err := json.Unmarshal(b, &s); err != nil {
 		return s, err
 	}
+	s.Server = normalizeServerURL(s.Server)
 	return s, nil
 }
 
 // WriteState stores the session snapshot with 0600 permissions. It never
 // receives or stores the bearer token.
 func WriteState(s State) error {
+	s.Server = normalizeServerURL(s.Server)
 	p, err := statePath()
 	if err != nil {
 		return err
@@ -223,10 +247,21 @@ func RunStatus(ctx context.Context, cfg config.Config) error {
 		return err
 	}
 
+	uptime := ""
+	if !state.RegisteredAt.IsZero() {
+		d := time.Since(state.RegisteredAt).Round(time.Second)
+		if d < 0 {
+			d = 0
+		}
+		uptime = d.String()
+	} else {
+		uptime = sr.Uptime
+	}
+
 	fmt.Fprintf(Output, "session: %s\n", state.SessionID)
 	fmt.Fprintf(Output, "online: %t\n", sr.Online)
-	if sr.Uptime != "" {
-		fmt.Fprintf(Output, "uptime: %s\n", sr.Uptime)
+	if uptime != "" {
+		fmt.Fprintf(Output, "uptime: %s\n", uptime)
 	}
 	for _, r := range state.Routes {
 		fmt.Fprintf(Output, "route: %s -> %s (strip_prefix=%t)\n", r.Prefix, r.Target, r.StripPrefix)

@@ -51,6 +51,70 @@ func TestStateFileHasNoToken(t *testing.T) {
 	}
 }
 
+func TestStatusPrintsUptime(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/tunnels/s1/status" {
+			t.Errorf("path = %s", r.URL.Path)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		// Deliberately no uptime field: it must be derived from RegisteredAt.
+		fmt.Fprint(w, `{"id":"s1","online":true}`)
+	}))
+	defer srv.Close()
+
+	registered := time.Now().Add(-2*time.Hour - 14*time.Minute)
+	if err := WriteState(State{SessionID: "s1", Server: srv.URL, RegisteredAt: registered,
+		Routes: []protocol.RouteSpec{{Prefix: "/o", Target: "http://127.0.0.1:11434"}}}); err != nil {
+		t.Fatal(err)
+	}
+	old := Output
+	var buf bytes.Buffer
+	Output = &buf
+	defer func() { Output = old }()
+
+	if err := RunStatus(context.Background(), config.Config{Token: "tok"}); err != nil {
+		t.Fatal(err)
+	}
+	out := buf.String()
+	if !strings.Contains(out, "uptime:") {
+		t.Fatalf("uptime tidak tercetak: %q", out)
+	}
+	if !strings.Contains(out, "2h14m") {
+		t.Fatalf("uptime tidak dihitung dari RegisteredAt: %q", out)
+	}
+}
+
+func TestStateServerHasNoPath(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	if err := WriteState(State{SessionID: "s1", Server: "https://host/base?x=1#frag",
+		RegisteredAt: time.Now(), Routes: []protocol.RouteSpec{{Prefix: "/o", Target: "http://127.0.0.1:11434"}}}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := ReadState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Server != "https://host" {
+		t.Fatalf("Server = %q, want %q", got.Server, "https://host")
+	}
+
+	// Older state files may still carry a base path; reads must normalise too.
+	p := filepath.Join(dir, ".rayltunnel", "session.json")
+	if err := os.WriteFile(p, []byte(`{"session_id":"s1","server":"wss://host/old/base","registered_at":"2026-01-01T00:00:00Z"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	got, err = ReadState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Server != "wss://host" {
+		t.Fatalf("Server after ReadState = %q, want %q", got.Server, "wss://host")
+	}
+}
+
 func TestRunStatusPrintsSession(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("HOME", dir)
