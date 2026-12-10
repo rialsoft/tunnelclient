@@ -275,8 +275,16 @@ func validateTarget(target string, allowNonLoopback bool) error {
 
 // WSURL converts the HTTP(S) server base URL into the WebSocket control URL.
 func (c Config) WSURL() string {
-	u, err := url.Parse(strings.TrimSpace(c.Server))
-	if err != nil {
+	raw := strings.TrimSpace(c.Server)
+	if raw == "" {
+		return ""
+	}
+	// Treat a schemeless "host:port" as a plain ws:// URL.
+	if !strings.Contains(raw, "://") {
+		raw = "ws://" + raw
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
 		return ""
 	}
 	switch u.Scheme {
@@ -284,12 +292,7 @@ func (c Config) WSURL() string {
 		u.Scheme = "ws"
 	case "https":
 		u.Scheme = "wss"
-	case "ws", "wss":
-		// already a WebSocket URL
-	default:
-		// Treat a schemeless value as a plain host.
-		u.Scheme = "ws"
 	}
 	u.Path, u.RawPath, u.RawQuery, u.Fragment = "", "", "", ""
-	return strings.TrimRight(u.String(), "/") + protocol.ControlPath
+	return u.String() + protocol.ControlPath
 }

@@ -87,6 +87,10 @@ func TestServerURLNormalized(t *testing.T) {
 	if got := c.WSURL(); got != "ws://tunnel.example.com/_aitunnel/connect" {
 		t.Fatalf("got %s", got)
 	}
+	c.Server = "tunnel.example.com:8443"
+	if got := c.WSURL(); got != "ws://tunnel.example.com:8443/_aitunnel/connect" {
+		t.Fatalf("got %s", got)
+	}
 }
 
 func TestValidateRejectsMissingFieldsAndDuplicates(t *testing.T) {
