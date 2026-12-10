@@ -1,0 +1,224 @@
+// Package cli wires the client session, multiplexer and forwarder into the
+// connect and status commands, and persists a token-free session state file.
+package cli
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/rialsoft/tunnelclient/internal/client"
+	"github.com/rialsoft/tunnelclient/internal/config"
+	"github.com/rialsoft/tunnelclient/internal/protocol"
+)
+
+const maxConcurrentStreams = 32
+
+// Output is where RunStatus writes its human-readable summary. Tests replace
+// it with a buffer; the CLI leaves it at stderr/stdout.
+var Output io.Writer = os.Stdout
+
+// State is the token-free session snapshot written to disk for status.
+type State struct {
+	SessionID    string               `json:"session_id"`
+	Server       string               `json:"server"`
+	RegisteredAt time.Time            `json:"registered_at"`
+	Routes       []protocol.RouteSpec `json:"routes"`
+}
+
+func statePath() (string, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(home, ".aitunnel", "session.json"), nil
+}
+
+// ReadState loads ~/.aitunnel/session.json.
+func ReadState() (State, error) {
+	var s State
+	p, err := statePath()
+	if err != nil {
+		return s, err
+	}
+	b, err := os.ReadFile(p)
+	if err != nil {
+		return s, err
+	}
+	if err := json.Unmarshal(b, &s); err != nil {
+		return s, err
+	}
+	return s, nil
+}
+
+// WriteState stores the session snapshot with 0600 permissions. It never
+// receives or stores the bearer token.
+func WriteState(s State) error {
+	p, err := statePath()
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(p), 0700); err != nil {
+		return err
+	}
+	b, err := json.MarshalIndent(s, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(p, b, 0600); err != nil {
+		return err
+	}
+	return os.Chmod(p, 0600)
+}
+
+func parseLevel(s string) slog.Level {
+	switch strings.ToLower(s) {
+	case "debug":
+		return slog.LevelDebug
+	case "warn", "warning":
+		return slog.LevelWarn
+	case "error":
+		return slog.LevelError
+	default:
+		return slog.LevelInfo
+	}
+}
+
+func routeFor(routes []protocol.RouteSpec, path string) protocol.RouteSpec {
+	var best protocol.RouteSpec
+	for _, r := range routes {
+		if r.Prefix == "" {
+			continue
+		}
+		if path != r.Prefix && !strings.HasPrefix(path, r.Prefix+"/") {
+			continue
+		}
+		if len(r.Prefix) > len(best.Prefix) {
+			best = r
+		}
+	}
+	return best
+}
+
+// RunConnect connects, registers, starts one multiplexer per connection and
+// forwards matching streams to their local targets until ctx is cancelled.
+func RunConnect(ctx context.Context, cfg config.Config) error {
+	if err := cfg.ValidateConnection(); err != nil {
+		return err
+	}
+	log := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: parseLevel(cfg.LogLevel)}))
+	session := client.NewSession(cfg, log)
+	defer session.Close()
+
+	runErr := make(chan error, 1)
+	go func() { runErr <- session.Run(ctx) }()
+
+	var mux *client.Multiplexer
+	sem := make(chan struct{}, maxConcurrentStreams)
+	for {
+		select {
+		case reg := <-session.Registered():
+			if mux != nil {
+				mux.Close()
+			}
+			ws := session.WS()
+			if ws == nil {
+				continue
+			}
+			mux = client.NewMultiplexer(ws)
+			mux.SetDisconnectHandler(session.Disconnect)
+			fwd := client.NewForwarder(cfg, mux, log)
+			routes := reg.Routes
+			go func(m *client.Multiplexer, f *client.Forwarder) {
+				_ = m.Run(ctx, func(s *client.Stream) {
+					route := routeFor(routes, s.Req.Path)
+					sem <- struct{}{}
+					go func() {
+						defer func() { <-sem }()
+						_ = f.Handle(ctx, s, route)
+					}()
+				})
+			}(mux, fwd)
+
+			if err := WriteState(State{
+				SessionID: reg.SessionID, Server: cfg.Server,
+				RegisteredAt: time.Now(), Routes: reg.Routes,
+			}); err != nil {
+				log.Warn("could not write session state", "error", err)
+			}
+			log.Info("tunnel registered", "session_id", reg.SessionID, "routes", len(reg.Routes))
+		case err := <-runErr:
+			if mux != nil {
+				mux.Close()
+			}
+			if err == context.Canceled || err == context.DeadlineExceeded {
+				return ctx.Err()
+			}
+			return err
+		case <-ctx.Done():
+			if mux != nil {
+				mux.Close()
+			}
+			return ctx.Err()
+		}
+	}
+}
+
+type statusResponse struct {
+	ID     string               `json:"id"`
+	Online bool                 `json:"online"`
+	Routes []protocol.RouteSpec `json:"routes"`
+	Uptime string               `json:"uptime"`
+}
+
+// RunStatus asks the server about the saved session and prints a summary.
+func RunStatus(ctx context.Context, cfg config.Config) error {
+	state, err := ReadState()
+	if err != nil {
+		return err
+	}
+	base := state.Server
+	if strings.HasPrefix(base, "wss://") {
+		base = "https://" + strings.TrimPrefix(base, "wss://")
+	} else if strings.HasPrefix(base, "ws://") {
+		base = "http://" + strings.TrimPrefix(base, "ws://")
+	}
+	base = strings.TrimRight(base, "/")
+	endpoint := base + "/api/tunnels/" + url.PathEscape(state.SessionID) + "/status"
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+cfg.Token)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return fmt.Errorf("status request failed: %s", resp.Status)
+	}
+	var sr statusResponse
+	if err := json.NewDecoder(resp.Body).Decode(&sr); err != nil {
+		return err
+	}
+
+	fmt.Fprintf(Output, "session: %s\n", state.SessionID)
+	fmt.Fprintf(Output, "online: %t\n", sr.Online)
+	if sr.Uptime != "" {
+		fmt.Fprintf(Output, "uptime: %s\n", sr.Uptime)
+	}
+	for _, r := range state.Routes {
+		fmt.Fprintf(Output, "route: %s -> %s (strip_prefix=%t)\n", r.Prefix, r.Target, r.StripPrefix)
+	}
+	return nil
+}

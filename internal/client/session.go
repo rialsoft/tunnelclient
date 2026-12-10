@@ -203,6 +203,9 @@ func (s *Session) closeCurrent() {
 	s.mu.Unlock()
 	if c != nil {
 		c.stopPings()
+		// Unblock Run's waitLost even when the reader (multiplexer) noticed
+		// the disconnect rather than the heartbeat.
+		c.signalLost()
 		_ = c.ws.Close()
 	}
 }
