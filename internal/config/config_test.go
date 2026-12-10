@@ -39,9 +39,11 @@ func TestParseRouteRejectsTrailingSlash(t *testing.T) {
 	if _, err := ParseRoute("/api/=http://127.0.0.1:3000"); err == nil {
 		t.Fatal("prefix dengan trailing slash harus ditolak")
 	}
-	r, err := ParseRoute("/=http://127.0.0.1:3000")
-	if err != nil || r.Prefix != "/" {
-		t.Fatalf("prefix root harus diterima: %+v %v", r, err)
+}
+
+func TestParseRouteRejectsRootPrefix(t *testing.T) {
+	if _, err := ParseRoute("/=http://127.0.0.1:11434"); err == nil {
+		t.Fatal("prefix root harus ditolak sesuai validasi server")
 	}
 }
 

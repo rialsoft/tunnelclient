@@ -208,7 +208,7 @@ func ParseRoute(s string) (protocol.RouteSpec, error) {
 
 func validatePrefix(p string) error {
 	if p == "" || !strings.HasPrefix(p, "/") || strings.Contains(p, "..") ||
-		strings.ContainsAny(p, "?# \t\r\n") || (p != "/" && strings.HasSuffix(p, "/")) {
+		strings.ContainsAny(p, "?# \t\r\n") || strings.HasSuffix(p, "/") {
 		return fmt.Errorf("invalid route prefix %q", p)
 	}
 	return nil
