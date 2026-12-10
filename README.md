@@ -1,3 +1,5 @@
+![RaylTunnel client](assets/banner.webp)
+
 # tunnelclient
 
 RaylTunnel client: expose local HTTP services (Ollama, LM Studio, web UIs) behind
