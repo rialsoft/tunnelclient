@@ -106,3 +106,7 @@ make test   # go test ./... -race
 make vet
 make fmt
 ```
+
+## Contributors
+
+- [Rayel](https://github.com/rialsoft) — author and maintainer.
