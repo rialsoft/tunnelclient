@@ -121,7 +121,7 @@ func TestForwardBasicRequest(t *testing.T) {
 		if r.URL.Path != "/api/tags" {
 			t.Errorf("path = %s", r.URL.Path)
 		}
-		if r.Header.Get("X-Aitunnel-Session") != "s1" {
+		if r.Header.Get("X-Rayltunnel-Session") != "s1" {
 			t.Error("header sesi hilang")
 		}
 		w.Header().Set("Content-Type", "application/json")
@@ -132,7 +132,7 @@ func TestForwardBasicRequest(t *testing.T) {
 	h := newTunnelHarness(t, protocol.RouteSpec{Prefix: "/ollama", Target: local.URL, StripPrefix: true})
 	defer h.cleanup()
 	h.request(t, protocol.Message{V: 1, Type: protocol.TypeRequest, ID: 1, Method: http.MethodGet,
-		Path: "/ollama/api/tags", Headers: http.Header{"X-Aitunnel-Session": []string{"s1"}}})
+		Path: "/ollama/api/tags", Headers: http.Header{"X-Rayltunnel-Session": []string{"s1"}}})
 
 	start := h.nextControl(t, time.Second)
 	if start.Type != protocol.TypeResponseStart || start.ID != 1 || start.Status != http.StatusOK {

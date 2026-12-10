@@ -54,8 +54,8 @@ func TestLoadFlagsOverrideEnvAndYAML(t *testing.T) {
 	if err := os.WriteFile(y, []byte(body), 0600); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("AITUNNEL_SERVER", "ws://env")
-	t.Setenv("AITUNNEL_TOKEN", "env-token")
+	t.Setenv("RAYLTUNNEL_SERVER", "ws://env")
+	t.Setenv("RAYLTUNNEL_TOKEN", "env-token")
 
 	c, err := Load([]string{"-config", y})
 	if err != nil {
@@ -80,15 +80,15 @@ func TestLoadFlagsOverrideEnvAndYAML(t *testing.T) {
 func TestServerURLNormalized(t *testing.T) {
 	c := Default()
 	c.Server = "https://tunnel.example.com"
-	if got := c.WSURL(); got != "wss://tunnel.example.com/_aitunnel/connect" {
+	if got := c.WSURL(); got != "wss://tunnel.example.com/_rayltunnel/connect" {
 		t.Fatalf("got %s", got)
 	}
 	c.Server = "http://tunnel.example.com/some/path/"
-	if got := c.WSURL(); got != "ws://tunnel.example.com/_aitunnel/connect" {
+	if got := c.WSURL(); got != "ws://tunnel.example.com/_rayltunnel/connect" {
 		t.Fatalf("got %s", got)
 	}
 	c.Server = "tunnel.example.com:8443"
-	if got := c.WSURL(); got != "ws://tunnel.example.com:8443/_aitunnel/connect" {
+	if got := c.WSURL(); got != "ws://tunnel.example.com:8443/_rayltunnel/connect" {
 		t.Fatalf("got %s", got)
 	}
 }

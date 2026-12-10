@@ -40,10 +40,10 @@ func statePath() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(home, ".aitunnel", "session.json"), nil
+	return filepath.Join(home, ".rayltunnel", "session.json"), nil
 }
 
-// ReadState loads ~/.aitunnel/session.json.
+// ReadState loads ~/.rayltunnel/session.json.
 func ReadState() (State, error) {
 	var s State
 	p, err := statePath()

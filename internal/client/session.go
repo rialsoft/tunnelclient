@@ -1,4 +1,4 @@
-// Package client implements the tunnelclient side of the AITunnel wire
+// Package client implements the tunnelclient side of the RaylTunnel wire
 // contract: a WebSocket session, a per-request stream multiplexer and a local
 // HTTP forwarder.
 package client

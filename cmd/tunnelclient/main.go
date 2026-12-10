@@ -1,4 +1,4 @@
-// Command tunnelclient exposes the AITunnel client as connect/status commands.
+// Command tunnelclient exposes the RaylTunnel client as connect/status commands.
 package main
 
 import (
@@ -15,15 +15,15 @@ import (
 var version = "dev"
 
 func usage() {
-	fmt.Fprintf(os.Stderr, `AITunnel client %s
+	fmt.Fprintf(os.Stderr, `RaylTunnel client %s
 
 Usage:
   tunnelclient connect [flags]
   tunnelclient status  [flags]
 
 Flags:
-  -server URL              tunnel server base URL (or AITUNNEL_SERVER)
-  -token TOKEN             auth token (or AITUNNEL_TOKEN)
+  -server URL              tunnel server base URL (or RAYLTUNNEL_SERVER)
+  -token TOKEN             auth token (or RAYLTUNNEL_TOKEN)
   -route PREFIX=TARGET     local mapping, repeatable
   -config FILE             YAML configuration file
   -insecure                skip TLS verification (development only)

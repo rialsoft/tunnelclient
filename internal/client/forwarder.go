@@ -97,8 +97,8 @@ func (f *Forwarder) Handle(ctx context.Context, s *Stream, route protocol.RouteS
 	}
 	// X-Forwarded-For from the public side is preserved; the server overwrites
 	// it with the public IP. The session header is set by the server too.
-	if v := s.Req.Headers.Get("X-Aitunnel-Session"); v != "" && req.Header.Get("X-Aitunnel-Session") == "" {
-		req.Header.Set("X-Aitunnel-Session", v)
+	if v := s.Req.Headers.Get("X-Rayltunnel-Session"); v != "" && req.Header.Get("X-Rayltunnel-Session") == "" {
+		req.Header.Set("X-Rayltunnel-Session", v)
 	}
 
 	resp, err := f.client.Do(req)

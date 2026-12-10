@@ -144,10 +144,10 @@ func Load(args []string) (Config, error) {
 		}
 	}
 
-	if v, ok := os.LookupEnv("AITUNNEL_SERVER"); ok {
+	if v, ok := os.LookupEnv("RAYLTUNNEL_SERVER"); ok {
 		c.Server = v
 	}
-	if v, ok := os.LookupEnv("AITUNNEL_TOKEN"); ok {
+	if v, ok := os.LookupEnv("RAYLTUNNEL_TOKEN"); ok {
 		c.Token = v
 	}
 

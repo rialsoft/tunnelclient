@@ -1,7 +1,9 @@
 # tunnelclient
 
-AITunnel client: expose local HTTP services (Ollama, LM Studio, web UIs) behind
+RaylTunnel client: expose local HTTP services (Ollama, LM Studio, web UIs) behind
 a public tunnel without opening inbound ports.
+
+Server repository: [rialsoft/tunnelserver](https://github.com/rialsoft/tunnelserver).
 
 The client dials the tunnel server over an authenticated WebSocket, registers
 its path→port mappings, and streams public requests to loopback services.
@@ -26,7 +28,7 @@ go install ./cmd/tunnelclient
 ```bash
 tunnelclient connect \
   -server https://tunnel.example.com \
-  -token "$AITUNNEL_TOKEN" \
+  -token "$RAYLTUNNEL_TOKEN" \
   -route /ollama=http://127.0.0.1:11434
 ```
 
@@ -40,7 +42,7 @@ path-segment boundary.
 ```bash
 tunnelclient connect \
   -server https://tunnel.example.com \
-  -token "$AITUNNEL_TOKEN" \
+  -token "$RAYLTUNNEL_TOKEN" \
   -route /lm=http://127.0.0.1:1234 \
   -route /ui=http://127.0.0.1:3000:false
 ```
@@ -65,15 +67,15 @@ routes:
 tunnelclient connect -config config.example.yaml
 ```
 
-Precedence is `defaults < YAML < AITUNNEL_* environment < explicit flags`.
-The token can be supplied via `AITUNNEL_TOKEN` or `-token`; it is used only in
+Precedence is `defaults < YAML < RAYLTUNNEL_* environment < explicit flags`.
+The token can be supplied via `RAYLTUNNEL_TOKEN` or `-token`; it is used only in
 the WebSocket `Authorization: Bearer …` handshake and is never written to logs,
 errors, or the state file.
 
 ## Status
 
 ```bash
-tunnelclient status -server https://tunnel.example.com -token "$AITUNNEL_TOKEN"
+tunnelclient status -server https://tunnel.example.com -token "$RAYLTUNNEL_TOKEN"
 ```
 
 Example output:
@@ -84,7 +86,7 @@ online: true
 route: /ollama -> http://127.0.0.1:11434 (strip_prefix=true)
 ```
 
-`status` reads `~/.aitunnel/session.json` (permissions `0600`) and asks the
+`status` reads `~/.rayltunnel/session.json` (permissions `0600`) and asks the
 server for the current session state. The file contains the session ID, server
 URL, registration time and routes — never the token.
 

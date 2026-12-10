@@ -27,7 +27,7 @@ func TestStateFileHasNoToken(t *testing.T) {
 		Routes: []protocol.RouteSpec{{Prefix: "/o", Target: "http://127.0.0.1:11434"}}}); err != nil {
 		t.Fatal(err)
 	}
-	p := filepath.Join(dir, ".aitunnel", "session.json")
+	p := filepath.Join(dir, ".rayltunnel", "session.json")
 	b, err := os.ReadFile(p)
 	if err != nil {
 		t.Fatal(err)
@@ -126,7 +126,7 @@ func TestConnectWritesStateAfterRegistered(t *testing.T) {
 	if got.SessionID != "s1" || len(got.Routes) != 1 {
 		t.Fatalf("state = %+v", got)
 	}
-	b, _ := os.ReadFile(filepath.Join(dir, ".aitunnel", "session.json"))
+	b, _ := os.ReadFile(filepath.Join(dir, ".rayltunnel", "session.json"))
 	if strings.Contains(string(b), "tok") {
 		t.Fatalf("token bocor: %s", b)
 	}

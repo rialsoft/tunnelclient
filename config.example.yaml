@@ -1,9 +1,9 @@
-# AITunnel client configuration example.
-# Precedence: defaults < this file < AITUNNEL_* env < explicit flags.
-# Never commit a real token; prefer AITUNNEL_TOKEN or -token "$AITUNNEL_TOKEN".
+# RaylTunnel client configuration example.
+# Precedence: defaults < this file < RAYLTUNNEL_* env < explicit flags.
+# Never commit a real token; prefer RAYLTUNNEL_TOKEN or -token "$RAYLTUNNEL_TOKEN".
 
 server: https://tunnel.example.com
-# token: "$AITUNNEL_TOKEN"
+# token: "$RAYLTUNNEL_TOKEN"
 
 insecure_skip_verify: false
 allow_non_loopback: false
