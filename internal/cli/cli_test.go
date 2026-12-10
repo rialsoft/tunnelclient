@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -193,6 +194,106 @@ func TestConnectWritesStateAfterRegistered(t *testing.T) {
 	b, _ := os.ReadFile(filepath.Join(dir, ".rayltunnel", "session.json"))
 	if strings.Contains(string(b), "tok") {
 		t.Fatalf("token bocor: %s", b)
+	}
+}
+
+func TestConnectStopsOnContextCancel(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+
+	// A saturated semaphore must not keep a stream callback waiting once ctx
+	// is done: cancellation wins and no slot is consumed.
+	full := make(chan struct{}, 1)
+	full <- struct{}{}
+	acquireCtx, cancelAcquire := context.WithCancel(context.Background())
+	cancelAcquire()
+	acquired := make(chan error, 1)
+	go func() { acquired <- acquireStreamSlot(acquireCtx, full) }()
+	select {
+	case err := <-acquired:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("acquireStreamSlot = %v, want context.Canceled", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("akuisisi semaphore tidak dibatalkan oleh context")
+	}
+	if len(full) != 1 {
+		t.Fatal("slot semaphore diperoleh setelah context dibatalkan")
+	}
+
+	// End to end: with the semaphore saturated by stalled local requests,
+	// RunConnect still returns when ctx is cancelled.
+	release := make(chan struct{})
+	localHits := make(chan struct{}, maxConcurrentStreams)
+	local := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		localHits <- struct{}{}
+		<-release
+	}))
+	defer local.Close()
+	defer close(release)
+
+	total := maxConcurrentStreams + 4
+	sent := make(chan struct{})
+	up := websocket.Upgrader{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c, err := up.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		m, err := protocol.ReadControl(c)
+		if err != nil {
+			return
+		}
+		_ = protocol.WriteControl(c, protocol.Message{V: protocol.Version, Type: protocol.TypeRegistered,
+			SessionID: "s1", Routes: m.Routes, BaseURL: "https://x"})
+		for i := uint64(1); i <= uint64(total); i++ {
+			if err := protocol.WriteControl(c, protocol.Message{V: protocol.Version,
+				Type: protocol.TypeRequest, ID: i, Method: http.MethodGet, Path: "/x/stuck"}); err != nil {
+				return
+			}
+		}
+		close(sent)
+		for {
+			if _, _, err := c.ReadMessage(); err != nil {
+				return
+			}
+		}
+	}))
+	defer srv.Close()
+
+	cfg := config.Config{
+		Server: srv.URL, Token: "tok",
+		Routes:       []protocol.RouteSpec{{Prefix: "/x", Target: local.URL}},
+		PingInterval: time.Second, PongWait: 10 * time.Second,
+		ReconnectMin: 20 * time.Millisecond, ReconnectMax: 50 * time.Millisecond,
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- RunConnect(ctx, cfg) }()
+
+	for i := 0; i < maxConcurrentStreams; i++ {
+		select {
+		case <-localHits:
+		case <-time.After(5 * time.Second):
+			t.Fatal("semaphore tidak penuh")
+		}
+	}
+	select {
+	case <-sent:
+	case <-time.After(5 * time.Second):
+		t.Fatal("server gagal mengirim request")
+	}
+
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("RunConnect = %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("RunConnect tidak kembali saat context dibatalkan")
 	}
 }
 

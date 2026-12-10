@@ -117,6 +117,18 @@ func parseLevel(s string) slog.Level {
 	}
 }
 
+// acquireStreamSlot waits for a free stream slot, or gives up as soon as ctx
+// is done. Without the context case a cancelled connect could strand a
+// callback goroutine whenever every slot was busy.
+func acquireStreamSlot(ctx context.Context, sem chan struct{}) error {
+	select {
+	case sem <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
 func routeFor(routes []protocol.RouteSpec, path string) protocol.RouteSpec {
 	var best protocol.RouteSpec
 	for _, r := range routes {
@@ -179,7 +191,9 @@ func RunConnect(ctx context.Context, cfg config.Config) error {
 			go func(m *client.Multiplexer, f *client.Forwarder) {
 				_ = m.Run(ctx, func(s *client.Stream) {
 					route := routeFor(routes, s.Req.Path)
-					sem <- struct{}{}
+					if err := acquireStreamSlot(ctx, sem); err != nil {
+						return
+					}
 					go func() {
 						defer func() { <-sem }()
 						_ = f.Handle(ctx, s, route)

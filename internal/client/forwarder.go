@@ -57,6 +57,11 @@ func (f *Forwarder) Handle(ctx context.Context, s *Stream, route protocol.RouteS
 	if route.StripPrefix {
 		path = protocol.StripPath(path, route.Prefix)
 	}
+	// A stripped or malformed path must not be concatenated onto the target
+	// host (e.g. "api/tags" would produce "...:11434api/tags").
+	if !strings.HasPrefix(path, "/") {
+		path = "/" + path
+	}
 	targetURL := strings.TrimRight(route.Target, "/") + path
 	if s.Req.RawQuery != "" {
 		targetURL += "?" + s.Req.RawQuery

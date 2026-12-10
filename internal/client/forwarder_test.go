@@ -252,6 +252,43 @@ func TestStripPrefixRespectsFlag(t *testing.T) {
 	}
 }
 
+func TestRootPrefixProducesValidURL(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		path string
+		id   uint64
+	}{
+		{name: "leading slash", path: "/api/tags", id: 6},
+		{name: "missing leading slash", path: "api/tags", id: 7},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			paths := make(chan string, 1)
+			local := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				paths <- r.URL.Path
+				fmt.Fprint(w, "ok")
+			}))
+			defer local.Close()
+
+			h := newTunnelHarness(t, protocol.RouteSpec{Prefix: "/", Target: local.URL, StripPrefix: true})
+			defer h.cleanup()
+			h.request(t, protocol.Message{V: 1, Type: protocol.TypeRequest, ID: tc.id,
+				Method: http.MethodGet, Path: tc.path})
+
+			select {
+			case got := <-paths:
+				if got != "/api/tags" {
+					t.Fatalf("path = %q, want /api/tags", got)
+				}
+			case <-time.After(time.Second):
+				t.Fatal("request lokal tidak diterima: URL target tidak valid")
+			}
+			_ = h.nextControl(t, time.Second)
+			_ = h.nextChunk(t, tc.id, time.Second)
+			_ = h.nextChunk(t, tc.id, time.Second)
+		})
+	}
+}
+
 func TestForwardErrorBecomesStreamError(t *testing.T) {
 	h := newTunnelHarness(t, protocol.RouteSpec{Prefix: "/x", Target: "http://127.0.0.1:1", StripPrefix: true})
 	defer h.cleanup()

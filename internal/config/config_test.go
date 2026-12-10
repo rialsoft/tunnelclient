@@ -35,6 +35,16 @@ func TestParseRouteRejectsBadInput(t *testing.T) {
 	}
 }
 
+func TestParseRouteRejectsTrailingSlash(t *testing.T) {
+	if _, err := ParseRoute("/api/=http://127.0.0.1:3000"); err == nil {
+		t.Fatal("prefix dengan trailing slash harus ditolak")
+	}
+	r, err := ParseRoute("/=http://127.0.0.1:3000")
+	if err != nil || r.Prefix != "/" {
+		t.Fatalf("prefix root harus diterima: %+v %v", r, err)
+	}
+}
+
 func TestRejectNonLoopbackTarget(t *testing.T) {
 	c := Default()
 	c.Routes = []protocol.RouteSpec{{Prefix: "/x", Target: "http://192.168.1.1:80"}}
