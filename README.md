@@ -81,13 +81,39 @@ Example output:
 ```text
 session: 8f3c…
 online: true
-uptime: 2h14m
 route: /ollama -> http://127.0.0.1:11434 (strip_prefix=true)
 ```
 
 `status` reads `~/.aitunnel/session.json` (permissions `0600`) and asks the
 server for the current session state. The file contains the session ID, server
 URL, registration time and routes — never the token.
+
+## Server-side access policy
+
+Whitelists, blacklists and rate limits are configured on the **server**, not in
+the client. See the server README for CIDR lists, bucket sizes and Prometheus
+metrics. When a policy rejects a public request, your local service is never
+contacted and the caller sees:
+
+- `403 Forbidden` — the public IP is denied by the whitelist/blacklist.
+- `429 Too Many Requests` — a rate bucket is empty; the response includes
+  `Retry-After` in seconds.
+
+Rate limits count requests, not streamed chunks, so a long SSE answer consumes
+one token at request time and is not penalised per chunk. The server also caps
+concurrent streams per session (default 32); keep the number of simultaneous
+requests below that value.
+
+## Troubleshooting
+
+| Symptom | Likely cause |
+|---|---|
+| `401` / `authentication failed` on `connect` | wrong token, or its hash is not in the server's `token_hashes` |
+| `403` on public requests | public IP denied by the server ACL |
+| `429` with `Retry-After` | rate limit reached; slow down or raise the server's limits |
+| `502` | route has no online session, or the loopback target refused the request |
+| `504` | stream idle timeout; check that the local service flushes data |
+| `invalid route` during `connect` | non-loopback target, duplicate or malformed prefix |
 
 ## TLS and safety
 
