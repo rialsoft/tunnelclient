@@ -1,0 +1,281 @@
+// Package client implements the tunnelclient side of the AITunnel wire
+// contract: a WebSocket session, a per-request stream multiplexer and a local
+// HTTP forwarder.
+package client
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/tls"
+	"encoding/binary"
+	"errors"
+	"io"
+	"log/slog"
+	"net/http"
+	"sync"
+	"time"
+
+	"github.com/gorilla/websocket"
+	"github.com/rialsoft/tunnelclient/internal/config"
+	"github.com/rialsoft/tunnelclient/internal/protocol"
+)
+
+const writeWait = 10 * time.Second
+
+// sessionConn is one WebSocket connection and the goroutines that own it.
+type sessionConn struct {
+	ws       *websocket.Conn
+	lost     chan struct{}
+	stop     chan struct{}
+	lostOnce sync.Once
+	stopOnce sync.Once
+}
+
+func (c *sessionConn) signalLost() { c.lostOnce.Do(func() { close(c.lost) }) }
+func (c *sessionConn) stopPings()  { c.stopOnce.Do(func() { close(c.stop) }) }
+
+// Session owns the authenticated WebSocket connection, its heartbeat, and
+// automatic reconnection with exponential backoff.
+type Session struct {
+	cfg        config.Config
+	log        *slog.Logger
+	mu         sync.Mutex
+	conn       *sessionConn
+	registered chan protocol.Message
+	closed     chan struct{}
+	closeOnce  sync.Once
+	backoffs   []time.Duration
+}
+
+// NewSession creates a session. Call Connect or Run to establish the WS.
+func NewSession(cfg config.Config, log *slog.Logger) *Session {
+	if log == nil {
+		log = slog.New(slog.NewTextHandler(io.Discard, nil))
+	}
+	return &Session{
+		cfg:        cfg,
+		log:        log,
+		registered: make(chan protocol.Message, 1),
+		closed:     make(chan struct{}),
+	}
+}
+
+// Registered yields the registered frame for each successful handshake.
+func (s *Session) Registered() <-chan protocol.Message { return s.registered }
+
+// WS returns the current WebSocket connection, or nil before Connect.
+func (s *Session) WS() *websocket.Conn {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.conn == nil {
+		return nil
+	}
+	return s.conn.ws
+}
+
+func (s *Session) isClosed() bool {
+	select {
+	case <-s.closed:
+		return true
+	default:
+		return false
+	}
+}
+
+func (s *Session) publish(m protocol.Message) {
+	// Keep only the newest registration: a slow consumer must not stall the
+	// reconnect loop.
+	select {
+	case <-s.registered:
+	default:
+	}
+	select {
+	case s.registered <- m:
+	default:
+	}
+}
+
+// Connect dials, authenticates, registers the routes and waits for the
+// registered frame. Errors never contain the token.
+func (s *Session) Connect(ctx context.Context) error {
+	if s.isClosed() {
+		return errors.New("session closed")
+	}
+	s.closeCurrent()
+
+	d := websocket.Dialer{
+		HandshakeTimeout: 10 * time.Second,
+		Subprotocols:     []string{protocol.Subprotocol},
+		TLSClientConfig:  &tls.Config{InsecureSkipVerify: s.cfg.InsecureSkipVerify}, //nolint:gosec // opt-in dev flag
+	}
+	header := http.Header{}
+	header.Set("Authorization", "Bearer "+s.cfg.Token)
+	ws, _, err := d.DialContext(ctx, s.cfg.WSURL(), header)
+	if err != nil {
+		// The bearer token lives only in the handshake header. Never echo
+		// handshake errors, which could include request details.
+		return errors.New("authentication failed")
+	}
+
+	c := &sessionConn{ws: ws, lost: make(chan struct{}), stop: make(chan struct{})}
+	s.mu.Lock()
+	s.conn = c
+	s.mu.Unlock()
+
+	reg := protocol.Message{V: protocol.Version, Type: protocol.TypeRegister, Routes: s.cfg.Routes}
+	if err := protocol.WriteControl(ws, reg); err != nil {
+		c.signalLost()
+		return errors.New("register failed")
+	}
+	_ = ws.SetReadDeadline(time.Now().Add(s.cfg.PongWait))
+	m, err := protocol.ReadControl(ws)
+	if err != nil {
+		c.signalLost()
+		return errors.New("registration failed")
+	}
+	_ = ws.SetReadDeadline(time.Now().Add(s.cfg.PongWait))
+	if m.Type == protocol.TypeError {
+		c.signalLost()
+		return errors.New("registration rejected")
+	}
+	if m.Type != protocol.TypeRegistered || m.SessionID == "" {
+		c.signalLost()
+		return errors.New("invalid registration frame")
+	}
+	// The server confirms the routes it accepted; refuse anything that would
+	// let a compromised server redirect traffic off loopback.
+	confirmed := s.cfg
+	confirmed.Routes = m.Routes
+	if err := confirmed.Validate(); err != nil {
+		c.signalLost()
+		return errors.New("registration rejected")
+	}
+
+	ws.SetPongHandler(func(string) error {
+		return ws.SetReadDeadline(time.Now().Add(s.cfg.PongWait))
+	})
+	s.publish(m)
+	go s.heartbeat(c)
+	s.log.Info("session registered", "session_id", m.SessionID, "routes", len(m.Routes))
+	return nil
+}
+
+// heartbeat keeps NAT maps alive and notices a dead connection when a control
+// frame write fails. websocket.Conn.WriteControl is safe alongside the
+// multiplexer's normal data writes.
+func (s *Session) heartbeat(c *sessionConn) {
+	t := time.NewTicker(s.cfg.PingInterval)
+	defer t.Stop()
+	for {
+		select {
+		case <-t.C:
+			if err := c.ws.WriteControl(websocket.PingMessage, nil, time.Now().Add(writeWait)); err != nil {
+				c.signalLost()
+				return
+			}
+		case <-c.stop:
+			return
+		case <-s.closed:
+			return
+		}
+	}
+}
+
+func (s *Session) waitLost(ctx context.Context) {
+	s.mu.Lock()
+	c := s.conn
+	s.mu.Unlock()
+	if c == nil {
+		return
+	}
+	select {
+	case <-c.lost:
+	case <-ctx.Done():
+	case <-s.closed:
+	}
+}
+
+// closeCurrent stops the heartbeat and closes the current connection.
+func (s *Session) closeCurrent() {
+	s.mu.Lock()
+	c := s.conn
+	s.conn = nil
+	s.mu.Unlock()
+	if c != nil {
+		c.stopPings()
+		_ = c.ws.Close()
+	}
+}
+
+// Disconnect drops the current connection so Run immediately reconnects.
+// The multiplexer calls this when its read loop ends.
+func (s *Session) Disconnect() { s.closeCurrent() }
+
+// backoffDelay doubles up to ReconnectMax with +-20% crypto-random jitter.
+func (s *Session) backoffDelay(n int) time.Duration {
+	d := s.cfg.ReconnectMin
+	for i := 0; i < n && d < s.cfg.ReconnectMax; i++ {
+		d *= 2
+	}
+	if d > s.cfg.ReconnectMax {
+		d = s.cfg.ReconnectMax
+	}
+	var b [8]byte
+	if _, err := rand.Read(b[:]); err == nil {
+		frac := float64(binary.BigEndian.Uint64(b[:])) / float64(^uint64(0))
+		d = time.Duration(float64(d) * (0.8 + 0.4*frac))
+	}
+	if d < time.Millisecond {
+		d = time.Millisecond
+	}
+	return d
+}
+
+// Run reconnects forever until ctx is cancelled or Close is called.
+func (s *Session) Run(ctx context.Context) error {
+	var failures int
+	for {
+		if s.isClosed() {
+			return nil
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := s.Connect(ctx); err != nil {
+			s.closeCurrent()
+		} else {
+			s.waitLost(ctx)
+			s.closeCurrent()
+		}
+		if s.isClosed() {
+			return nil
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		d := s.backoffDelay(failures)
+		failures++
+		s.mu.Lock()
+		s.backoffs = append(s.backoffs, d)
+		s.mu.Unlock()
+		timer := time.NewTimer(d)
+		select {
+		case <-timer.C:
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		case <-s.closed:
+			timer.Stop()
+			return nil
+		}
+	}
+}
+
+// Close terminates the session. It is safe to call more than once.
+func (s *Session) Close() error {
+	s.closeOnce.Do(func() {
+		close(s.closed)
+		s.closeCurrent()
+	})
+	return nil
+}
