@@ -7,6 +7,27 @@ a public tunnel without opening inbound ports.
 
 Server repository: [rialsoft/tunnelserver](https://github.com/rialsoft/tunnelserver).
 
+## Installation
+
+Install the latest published release:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/rialsoft/tunnelclient/main/install.sh | sh
+```
+
+The script detects Linux/macOS and amd64/arm64, verifies the SHA-256 checksum, and installs to `/usr/local/bin`. If that directory is not writable it falls back to `~/.local/bin` and prints a PATH hint. Set `RAYLTUNNEL_INSTALL_DIR` to override the destination. It needs only `curl` or `wget`, plus `sha256sum` (Linux, including RHEL/CentOS/Fedora) or `shasum` (macOS) — no `jq`, Homebrew, or sudo required.
+
+### Quick start after install
+
+```sh
+tunnelclient connect \
+  -server https://tunnel.example.com \
+  -token "$RAYLTUNNEL_TOKEN" \
+  -route /ollama=http://127.0.0.1:11434
+
+tunnelclient status -server https://tunnel.example.com -token "$RAYLTUNNEL_TOKEN"
+```
+
 The client dials the tunnel server over an authenticated WebSocket, registers
 its path→port mappings, and streams public requests to loopback services.
 Responses — including long-lived Server-Sent Events from local AI models — are
