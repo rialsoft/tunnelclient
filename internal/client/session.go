@@ -9,8 +9,10 @@ import (
 	"crypto/tls"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"sync"
 	"time"
@@ -115,11 +117,26 @@ func (s *Session) Connect(ctx context.Context) error {
 	}
 	header := http.Header{}
 	header.Set("Authorization", "Bearer "+s.cfg.Token)
-	ws, _, err := d.DialContext(ctx, s.cfg.WSURL(), header)
+	ws, resp, err := d.DialContext(ctx, s.cfg.WSURL(), header)
 	if err != nil {
 		// The bearer token lives only in the handshake header. Never echo
-		// handshake errors, which could include request details.
-		return errors.New("authentication failed")
+		// raw handshake errors, which could include request details. Report
+		// only a safe category plus the HTTP status when the server replied.
+		if resp != nil {
+			switch resp.StatusCode {
+			case http.StatusUnauthorized, http.StatusForbidden:
+				return errors.New("authentication failed: token rejected by server — check the token and the server's token_hashes")
+			case http.StatusNotFound:
+				return errors.New("wrong server URL: server returned 404 during handshake — check -server or config.server")
+			default:
+				return fmt.Errorf("server rejected handshake with HTTP %d", resp.StatusCode)
+			}
+		}
+		var ne net.Error
+		if errors.As(err, &ne) && ne.Timeout() {
+			return errors.New("cannot reach server: timeout — check host, DNS and firewall")
+		}
+		return errors.New("cannot reach server — check host, DNS, firewall or TLS settings")
 	}
 
 	c := &sessionConn{ws: ws, lost: make(chan struct{}), stop: make(chan struct{})}
@@ -141,7 +158,17 @@ func (s *Session) Connect(ctx context.Context) error {
 	_ = ws.SetReadDeadline(time.Now().Add(s.cfg.PongWait))
 	if m.Type == protocol.TypeError {
 		c.signalLost()
-		return errors.New("registration rejected")
+		detail := m.Message
+		if m.Code != "" {
+			detail = m.Code + ": " + detail
+		}
+		if detail == "" {
+			detail = "server sent no details"
+		}
+		if len(detail) > 200 {
+			detail = detail[:200]
+		}
+		return fmt.Errorf("registration rejected: %s", detail)
 	}
 	if m.Type != protocol.TypeRegistered || m.SessionID == "" {
 		c.signalLost()
@@ -153,7 +180,7 @@ func (s *Session) Connect(ctx context.Context) error {
 	confirmed.Routes = m.Routes
 	if err := confirmed.Validate(); err != nil {
 		c.signalLost()
-		return errors.New("registration rejected")
+		return fmt.Errorf("registration rejected: invalid route confirmed by server: %w", err)
 	}
 
 	ws.SetPongHandler(func(string) error {
@@ -255,6 +282,7 @@ func (s *Session) backoffDelay(n int) time.Duration {
 // Run reconnects forever until ctx is cancelled or Close is called.
 func (s *Session) Run(ctx context.Context) error {
 	var failures int
+	var lastErr error
 	for {
 		if s.isClosed() {
 			return nil
@@ -263,8 +291,10 @@ func (s *Session) Run(ctx context.Context) error {
 			return err
 		}
 		if err := s.Connect(ctx); err != nil {
+			lastErr = err
 			s.closeCurrent()
 		} else {
+			lastErr = nil
 			connectedAt := time.Now()
 			s.waitLost(ctx)
 			s.closeCurrent()
@@ -283,6 +313,9 @@ func (s *Session) Run(ctx context.Context) error {
 			return err
 		}
 		d := s.backoffDelay(failures)
+		if lastErr != nil {
+			s.log.Warn("connection attempt failed", "error", lastErr, "retry_in", d)
+		}
 		failures++
 		s.mu.Lock()
 		s.backoffs = append(s.backoffs, d)

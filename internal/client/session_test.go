@@ -1,6 +1,7 @@
 package client
 
 import (
+	"bytes"
 	"context"
 	"io"
 	"log/slog"
@@ -286,5 +287,74 @@ func TestCloseIsIdempotent(t *testing.T) {
 	}
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestConnectExplainsHandshakeFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status int
+		want   string
+	}{
+		{"unauthorized", http.StatusUnauthorized, "authentication failed"},
+		{"wrong url", http.StatusNotFound, "wrong server URL"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				http.Error(w, "denied", tc.status)
+			}))
+			defer srv.Close()
+			cfg := testConfig(srv.URL)
+			cfg.Token = "SECRETTOKEN1234"
+			s := NewSession(cfg, testLogger())
+			err := s.Connect(context.Background())
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("error = %v, want %q", err, tc.want)
+			}
+			if strings.Contains(err.Error(), cfg.Token) {
+				t.Fatal("error mengandung token mentah")
+			}
+		})
+	}
+}
+
+func TestConnectReportsServerRegistrationError(t *testing.T) {
+	up := websocket.Upgrader{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c, err := up.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		_, _ = protocol.ReadControl(c)
+		_ = protocol.WriteControl(c, protocol.Message{
+			V: protocol.Version, Type: protocol.TypeError,
+			Code: "bad_routes", Message: "invalid route /bad",
+		})
+	}))
+	defer srv.Close()
+	s := NewSession(testConfig(srv.URL), testLogger())
+	err := s.Connect(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "bad_routes") || !strings.Contains(err.Error(), "invalid route /bad") {
+		t.Fatalf("error = %v, want kode dan pesan dari server", err)
+	}
+}
+
+func TestRunLogsConnectionFailure(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "denied", http.StatusUnauthorized)
+	}))
+	defer srv.Close()
+	var buf bytes.Buffer
+	log := slog.New(slog.NewTextHandler(&buf, nil))
+	s := NewSession(testConfig(srv.URL), log)
+	ctx, cancel := context.WithTimeout(context.Background(), 80*time.Millisecond)
+	defer cancel()
+	_ = s.Run(ctx)
+	if !strings.Contains(buf.String(), "connection attempt failed") {
+		t.Fatalf("log tidak mencatat kegagalan: %q", buf.String())
+	}
+	if !strings.Contains(buf.String(), "authentication failed") {
+		t.Fatalf("log tidak menjelaskan penyebab: %q", buf.String())
 	}
 }

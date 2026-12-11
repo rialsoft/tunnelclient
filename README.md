@@ -95,6 +95,48 @@ The token can be supplied via `RAYLTUNNEL_TOKEN` or `-token`; it is used only in
 the WebSocket `Authorization: Bearer …` handshake and is never written to logs,
 errors, or the state file.
 
+## How tokens work
+
+The token is a shared secret. The two sides store it differently:
+
+- **Client**: the raw token, e.g. `token1234`, in `token:` or `RAYLTUNNEL_TOKEN`.
+  It is sent only in the handshake header `Authorization: Bearer token1234`.
+- **Server**: only a salted hash of that same string in `token_hashes`. It hashes
+  the bearer token with the stored salt and compares in constant time; the raw
+  token never appears in server logs.
+
+Generate the hash from the raw token on the server:
+
+```sh
+tunnelserver -hash token1234
+# sha256:<32-hex salt>:<64-hex digest>
+```
+
+Server config:
+
+```yaml
+token_hashes:
+  - "sha256:<salt>:<digest>"
+```
+
+Client config:
+
+```yaml
+server: https://tunnel.example.com
+token: token1234          # the raw token, NOT the sha256:... string
+routes:
+  - prefix: /lms
+    target: http://127.0.0.1:1234
+    strip_prefix: true
+```
+
+Do **not** put the `sha256:...` hash into the client's `token` field — the server
+would hash that string again and reject it. Do not put the raw token into the
+server's `token_hashes` either. If the raw token is lost, create a new pair: a
+hash cannot be reversed. The admin token follows the same rule — `admin_token_hash`
+on the server holds a hash, while admin requests send the raw token as a Bearer
+header.
+
 ## Status
 
 ```bash
@@ -131,14 +173,18 @@ requests below that value.
 
 ## Troubleshooting
 
-| Symptom | Likely cause |
+| Symptom | Likely cause / what to check |
 |---|---|
-| `401` / `authentication failed` on `connect` | wrong token, or its hash is not in the server's `token_hashes` |
-| `403` on public requests | public IP denied by the server ACL |
-| `429` with `Retry-After` | rate limit reached; slow down or raise the server's limits |
-| `502` | route has no online session, or the loopback target refused the request |
-| `504` | stream idle timeout; check that the local service flushes data |
-| `invalid route` during `connect` | non-loopback target, duplicate or malformed prefix |
+| `invalid config` and the client exits | YAML parse error, missing `server` or `token`, duplicate prefix, or a non-loopback target. Fix the file/flags and rerun `tunnelclient connect -config config.yaml`. |
+| `authentication failed: token rejected by server` | The client sent a token the server did not accept. Use the **raw** token in `token:` (for example `token1234`) and put the hash of that exact token in the server's `token_hashes`. A `sha256:...` string in `token:` will fail. |
+| `wrong server URL: server returned 404 during handshake` | `server`/`-server` points at the wrong host or includes a path. Use the tunnel server base URL only; the client appends `/_rayltunnel/connect` itself. |
+| `cannot reach server — check host, DNS, firewall or TLS settings` | Hostname does not resolve, port 443 is unreachable, or TLS verification fails. Avoid `-insecure` except for local development. |
+| `connection attempt failed ... retry_in ...` in the log | The client retries with backoff; the `error=` field on that line names the real cause above. Fix the cause instead of waiting for retries. |
+| `registration rejected: bad_routes: ...` | Server refused a route: prefix must be unique, must not end with `/`, and target must be loopback. |
+| `403` on public requests | Public IP denied by the server ACL. |
+| `429` with `Retry-After` | Rate limit reached; slow down or raise the server's limits. |
+| `502` | Route has no online session, or the loopback target refused the request. |
+| `504` | Stream idle timeout; check that the local service flushes data. |
 
 ## TLS and safety
 
