@@ -75,6 +75,9 @@ func (f *Forwarder) Handle(ctx context.Context, s *Stream, route protocol.RouteS
 	if s.Req.HasBody {
 		pr, pw := io.Pipe()
 		body = pr
+		// A failed request never drains the pipe. Closing the read end on
+		// every exit path unblocks a writer stuck in pw.Write.
+		defer pr.Close()
 		go func() {
 			defer pw.Close()
 			for chunk := range s.BodyCh {
@@ -87,6 +90,13 @@ func (f *Forwarder) Handle(ctx context.Context, s *Stream, route protocol.RouteS
 			}
 		}()
 	}
+	// The server may answer with stream_error instead of a binary EOF chunk.
+	// Always release the stream and its body channel so the pipe goroutine and
+	// the multiplexer entry cannot outlive this handler.
+	defer func() {
+		s.closeBody()
+		f.mux.forget(s.ID, s)
+	}()
 
 	req, err := http.NewRequestWithContext(ctx, method, targetURL, body)
 	if err != nil {

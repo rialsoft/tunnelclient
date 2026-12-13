@@ -151,6 +151,16 @@ func (m *Multiplexer) deliver(s *Stream, chunk []byte) {
 	}
 }
 
+// forget drops a completed stream from the map. The pointer check stops a
+// stale handler from deleting a replacement that reused the same ID.
+func (m *Multiplexer) forget(id uint64, s *Stream) {
+	m.mu.Lock()
+	if m.streams[id] == s {
+		delete(m.streams, id)
+	}
+	m.mu.Unlock()
+}
+
 // WriteControl serializes a JSON control frame.
 func (m *Multiplexer) WriteControl(msg protocol.Message) error {
 	m.writeMu.Lock()

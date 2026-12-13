@@ -324,3 +324,59 @@ func TestForwardRequestBodyAndQuery(t *testing.T) {
 	}
 	_ = h.nextChunk(t, 5, time.Second)
 }
+
+func TestHandleCleansUpStreamOnLocalFailure(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		for {
+			if _, _, err := c.ReadMessage(); err != nil {
+				return
+			}
+		}
+	}))
+	defer server.Close()
+	ws, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ws.Close()
+	mux := NewMultiplexer(ws)
+	defer mux.Close()
+
+	dead := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	target := dead.URL
+	dead.Close()
+
+	s := &Stream{
+		ID:     91,
+		Req:    protocol.Message{V: protocol.Version, ID: 91, Type: protocol.TypeRequest, Method: http.MethodPost, Path: "/x", HasBody: true},
+		BodyCh: make(chan []byte, 8),
+	}
+	mux.mu.Lock()
+	mux.streams[s.ID] = s
+	mux.mu.Unlock()
+
+	fwd := NewForwarder(config.Default(), mux, testLogger())
+	if err := fwd.Handle(context.Background(), s, protocol.RouteSpec{Prefix: "/x", Target: target}); err == nil {
+		t.Fatal("expected a local request failure")
+	}
+
+	mux.mu.Lock()
+	_, stillRegistered := mux.streams[s.ID]
+	mux.mu.Unlock()
+	if stillRegistered {
+		t.Fatal("failed stream is still in the multiplexer map")
+	}
+	select {
+	case _, open := <-s.BodyCh:
+		if open {
+			t.Fatal("failed stream body channel is still open")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("failed stream body channel was never closed")
+	}
+}
