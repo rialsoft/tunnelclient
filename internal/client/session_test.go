@@ -358,3 +358,25 @@ func TestRunLogsConnectionFailure(t *testing.T) {
 		t.Fatalf("log tidak menjelaskan penyebab: %q", buf.String())
 	}
 }
+
+func TestBackoffHistoryIsBounded(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "denied", http.StatusUnauthorized)
+	}))
+	defer srv.Close()
+	cfg := testConfig(srv.URL)
+	cfg.ReconnectMin = time.Millisecond
+	cfg.ReconnectMax = 2 * time.Millisecond
+	s := NewSession(cfg, testLogger())
+	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+	defer cancel()
+	_ = s.Run(ctx)
+	s.Close()
+
+	s.mu.Lock()
+	n := len(s.backoffs)
+	s.mu.Unlock()
+	if n == 0 || n > maxBackoffHistory {
+		t.Fatalf("backoff history = %d entries, want 1..%d", n, maxBackoffHistory)
+	}
+}

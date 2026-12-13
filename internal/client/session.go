@@ -27,6 +27,9 @@ const (
 	// A connection that stays up this many ReconnectMin intervals counts as
 	// healthy and clears the accumulated reconnect failures.
 	healthyConnectionFactor = 2
+	// backoffs is only a short diagnostic history. Without a cap a flaky
+	// network grows it forever, one entry per reconnect attempt.
+	maxBackoffHistory = 16
 )
 
 // sessionConn is one WebSocket connection and the goroutines that own it.
@@ -319,6 +322,9 @@ func (s *Session) Run(ctx context.Context) error {
 		failures++
 		s.mu.Lock()
 		s.backoffs = append(s.backoffs, d)
+		if len(s.backoffs) > maxBackoffHistory {
+			s.backoffs = append(s.backoffs[:0], s.backoffs[len(s.backoffs)-maxBackoffHistory:]...)
+		}
 		s.mu.Unlock()
 		timer := time.NewTimer(d)
 		select {
